@@ -1,0 +1,92 @@
+[l2_filter]
+kalman_process_noise_base = 0.0001
+kalman_obs_noise_base = 0.0005
+kalman_adaptive_q = true
+kalman_adaptive_r = true
+
+[ l2_filter.particle ]
+num_particles = 512
+resampling_threshold = 0.5
+state_dim = 4
+
+[ l2_filter.hybrid ]
+stability_threshold_high = 0.80
+stability_threshold_low = 0.50
+switch_smoothing = 0.1
+
+[ l2_filter.volatility ]
+ewma_span_short = 20
+ewma_span_medium = 60
+ewma_span_long = 240
+garch_update_rate = 0.1
+
+[ l3_features ]
+order_imbalance_depth = 5
+spread_window_ticks = 20
+intensity_window_ticks = 50
+depth_decay_levels = 10
+
+[ l4_regime ]
+hidden_states = 4
+hmm_window_ticks = 500
+hmm_fit_interval = 50
+manifold_dim = 8
+
+[ l4_regime.changepoint ]
+cusum_threshold = 5.0
+hinkley_threshold = 1.0
+drift_threshold = 0.001
+
+[ l5_calibration ]
+method = "isotonic"
+recalibrate_every = 500
+brier_score_baseline = 0.25
+brier_degradation_threshold = 0.30
+
+[ l6_optimization ]
+solver = "CLARABEL"
+fallback_solver = "SCS"
+planning_horizon = 3
+max_iterations = 1000
+
+[ l6_optimization.covariance ]
+model = "ledoit_wolf"
+min_observations = 20
+regime_conditioned = true
+shrinkage_critical_ratio = 2.0
+
+[ l7_execution ]
+order_type = "IOC"
+poll_interval_seconds = 2
+max_stale_age_seconds = 30
+max_retries = 5
+retry_backoff_base = 2.0
+max_slippage_bps = 50
+
+[ l7_execution.fill_model ]
+sigmoid_k = 100.0
+sigmoid_depth_frac = 0.1
+slippage_vol_multiplier = 2.0
+partial_fill_prob = 0.3
+
+[ l7_execution.impact ]
+market_impact_coef = 0.0001
+adverse_selection_prob = 0.1
+queue_wait_base_ms = 50
+
+[ l8_feedback ]
+belief_decay_alpha = 0.85
+impact_injection = true
+regime_update_weight = 0.3
+
+[ l9_drift ]
+adwin_delta = 0.002
+adwin_width = 100
+cusum_max_ref = 10.0
+embedding_shift_sigma = 2.0
+
+[ l10_loop ]
+decision_interval_seconds = 60
+execution_poll_seconds = 2
+snapshot_interval_cycles = 300
+adaptive_interval = true

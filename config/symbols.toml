@@ -1,0 +1,46 @@
+[[symbol]]
+name = "BTCUSDT"
+tier = 1
+priority = 1
+
+[[symbol]]
+name = "ETHUSDT"
+tier = 1
+priority = 2
+
+[[symbol]]
+name = "BNBUSDT"
+tier = 2
+priority = 3
+
+[[symbol]]
+name = "SOLUSDT"
+tier = 2
+priority = 4
+
+[[symbol]]
+name = "XRPUSDT"
+tier = 2
+priority = 5
+
+[[symbol]]
+name = "ADAUSDT"
+tier = 2
+priority = 6
+
+[[symbol]]
+name = "DOGEUSDT"
+tier = 3
+priority = 7
+
+[[symbol]]
+name = "AVAXUSDT"
+tier = 3
+priority = 8
+
+[[symbol]]
+name = "DOTUSDT"
+tier = 3
+priority = 9
+
+

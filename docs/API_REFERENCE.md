@@ -1,0 +1,556 @@
+# API Reference
+
+Complete REST API documentation for the Adaptive Allocator system.
+
+## Base URL
+
+```
+http://localhost:8000
+```
+
+When running with `--port 8000` (default).
+
+Interactive documentation: **http://localhost:8000/docs** (Swagger UI)
+
+---
+
+## Health
+
+### `GET /health`
+
+System health check.
+
+**Response:**
+```json
+{
+  "status": "healthy",
+  "timestamp": "2026-05-11T15:30:00.000000"
+}
+```
+
+**Curl Example:**
+```bash
+curl http://localhost:8000/health
+```
+
+---
+
+## Status
+
+### `GET /status`
+
+Get current system status.
+
+**Response:**
+```json
+{
+  "status": "running",
+  "symbols": ["BTCUSDT", "ETHUSDT", "BNBUSDT", "SOLUSDT", "XRPUSDT", "ADAUSDT", "DOGEUSDT", "AVAXUSDT", "DOTUSDT"],
+  "bootstrap_phase": "synthetic",
+  "real_trades": 0,
+  "synthetic_trades": 0,
+  "uptime_seconds": 3600.5
+}
+```
+
+**Fields:**
+| Field | Type | Description |
+|-------|------|-------------|
+| `status` | string | `running` or `stopped` |
+| `symbols` | array | List of configured trading symbols |
+| `bootstrap_phase` | string | `synthetic`, `transitioning`, or `real` |
+| `real_trades` | int | Number of real (non-synthetic) trades |
+| `synthetic_trades` | int | Number of synthetic trades |
+| `uptime_seconds` | float | Seconds since system start |
+
+**Curl Example:**
+```bash
+curl http://localhost:8000/status
+```
+
+---
+
+## Allocations
+
+### `GET /allocations`
+
+Get current portfolio allocations.
+
+**Response:**
+```json
+{
+  "allocations": {
+    "BTCUSDT": 0.15,
+    "ETHUSDT": 0.12,
+    "BNBUSDT": 0.08,
+    "SOLUSDT": 0.10,
+    "XRPUSDT": 0.05,
+    "ADAUSDT": 0.07,
+    "DOGEUSDT": 0.08,
+    "AVAXUSDT": 0.10,
+    "DOTUSDT": 0.25
+  },
+  "confidence": 0.75,
+  "regime": 0,
+  "expected_return": 0.0015,
+  "expected_risk": 0.02,
+  "timestamp": "2026-05-11T15:30:00.000000"
+}
+```
+
+**Fields:**
+| Field | Type | Description |
+|-------|------|-------------|
+| `allocations` | object | Symbol to weight mapping |
+| `confidence` | float | Allocation confidence (0-1) |
+| `regime` | int | Current regime (0-3) |
+| `expected_return` | float | Expected return estimate |
+| `expected_risk` | float | Expected risk estimate |
+| `timestamp` | string | Timestamp of allocation |
+
+---
+
+## Regime
+
+### `GET /regime`
+
+Get current market regime inference.
+
+**Response:**
+```json
+{
+  "regime_probs": [0.65, 0.20, 0.10, 0.05],
+  "dominant_regime": 0,
+  "stability": 0.82,
+  "regime_names": ["TRENDING", "MEAN_REVERSION", "VOLATILITY_SHOCK", "LIQUIDITY_STRESS"]
+}
+```
+
+**Regime Definitions:**
+| ID | Name | Description |
+|----|------|-------------|
+| 0 | TRENDING | Strong directional movement |
+| 1 | MEAN_REVERSION | Price oscillating around mean |
+| 2 | VOLATILITY_SHOCK | High volatility event |
+| 3 | LIQUIDITY_STRESS | Low liquidity conditions |
+
+**Fields:**
+| Field | Type | Description |
+|-------|------|-------------|
+| `regime_probs` | array | Probability distribution over 4 regimes |
+| `dominant_regime` | int | Most likely regime (0-3) |
+| `stability` | float | Regime stability score (0-1) |
+| `regime_names` | array | Names corresponding to regime IDs |
+
+---
+
+## Metrics
+
+### `GET /metrics`
+
+Get layer latency metrics and calibration scores.
+
+**Response:**
+```json
+{
+  "l1_ingestion_latency_ms": 5.2,
+  "l2_state_latency_ms": 12.3,
+  "l3_features_latency_ms": 3.1,
+  "l4_regime_latency_ms": 45.2,
+  "l5_calibration_latency_ms": 8.7,
+  "l6_optimization_latency_ms": 120.5,
+  "l7_execution_latency_ms": 25.3,
+  "total_decision_latency_ms": 220.3,
+  "calibration_brier_score": 0.18,
+  "calibration_confidence": 0.85
+}
+```
+
+---
+
+## Performance Summary
+
+### `GET /performance/summary`
+
+Get aggregated performance metrics.
+
+**Response:**
+```json
+{
+  "total_trades": 47,
+  "winning_trades": 31,
+  "losing_trades": 16,
+  "win_rate": 65.96,
+  "gross_profit": 156.32,
+  "gross_loss": 72.45,
+  "net_profit": 83.87,
+  "profit_factor": 2.16,
+  "expectancy": 1.78,
+  "avg_win": 5.04,
+  "avg_loss": 4.53,
+  "largest_win": 12.50,
+  "largest_loss": 8.20,
+  "avg_holding_time": 1847.32,
+  "sharpe_ratio": 1.45,
+  "sortino_ratio": 1.82,
+  "max_drawdown": -15.20,
+  "calmar_ratio": 0.95,
+  "current_streak": 3,
+  "max_streak": 7,
+  "last_updated": "2026-05-11T15:30:00.000000",
+  "sample_size_adequate": true,
+  "confidence_interval": {
+    "lower": 0.58,
+    "upper": 0.74
+  }
+}
+```
+
+**Fields:**
+| Field | Type | Description |
+|-------|------|-------------|
+| `total_trades` | int | Total closed trades |
+| `winning_trades` | int | Trades with positive P&L |
+| `losing_trades` | int | Trades with negative P&L |
+| `win_rate` | float | Percentage of winning trades |
+| `gross_profit` | float | Total profit (USDT) |
+| `gross_loss` | float | Total loss (USDT) |
+| `net_profit` | float | gross_profit - gross_loss |
+| `profit_factor` | float | gross_profit / gross_loss |
+| `expectancy` | float | Expected return per trade |
+| `avg_win` | float | Average winning trade amount |
+| `avg_loss` | float | Average losing trade amount |
+| `largest_win` | float | Biggest winning trade |
+| `largest_loss` | float | Biggest losing trade |
+| `avg_holding_time` | float | Average seconds in position |
+| `sharpe_ratio` | float | Risk-adjusted return |
+| `sortino_ratio` | float | Downside-adjusted return |
+| `max_drawdown` | float | Maximum peak-to-trough |
+| `calmar_ratio` | float | Return / max_drawdown |
+| `current_streak` | int | Current consecutive wins/losses |
+| `max_streak` | int | Longest streak |
+| `sample_size_adequate` | bool | Sufficient trades for statistics |
+| `confidence_interval` | object | 95% CI for win rate |
+
+---
+
+## Performance Trades
+
+### `GET /performance/trades`
+
+Get recent closed trades.
+
+**Query Parameters:**
+| Parameter | Type | Default | Description |
+|-----------|------|---------|-------------|
+| `limit` | int | 100 | Max trades to return |
+
+**Response:**
+```json
+{
+  "trades": [
+    {
+      "symbol": "BTCUSDT",
+      "side": "BUY",
+      "quantity": 0.001,
+      "entry_price": 45000.00,
+      "exit_price": 45500.00,
+      "entry_time": "2026-05-10T12:00:00.000000",
+      "exit_time": "2026-05-10T14:30:00.000000",
+      "pnl": 0.50,
+      "exit_reason": "TAKE_PROFIT",
+      "confidence": 0.82,
+      "regime_at_entry": 0,
+      "regime_at_exit": 0,
+      "holding_period_seconds": 9000.0,
+      "trade_id": "trade_2026_001"
+    }
+  ],
+  "total_count": 47,
+  "returned_count": 1
+}
+```
+
+**Exit Reasons:**
+| Value | Description |
+|-------|-------------|
+| `STOP_LOSS` | Hit stop loss price |
+| `TAKE_PROFIT` | Hit take profit price |
+| `MANUAL_CLOSE` | Manually closed |
+| `EMERGENCY_CLOSE` | Emergency liquidation |
+| `TIMEOUT` | Held past max time |
+
+---
+
+## Performance by Symbol
+
+### `GET /performance/by-symbol`
+
+Get performance metrics broken down by trading symbol.
+
+**Response:**
+```json
+{
+  "BTCUSDT": {
+    "total_trades": 12,
+    "winning_trades": 8,
+    "losing_trades": 4,
+    "win_rate": 66.67,
+    "total_pnl": 24.50,
+    "avg_win": 4.20,
+    "avg_loss": 3.80,
+    "profit_factor": 2.21
+  },
+  "ETHUSDT": {
+    "total_trades": 10,
+    "winning_trades": 7,
+    "losing_trades": 3,
+    "win_rate": 70.00,
+    "total_pnl": 18.30,
+    "avg_win": 3.50,
+    "avg_loss": 2.90,
+    "profit_factor": 2.83
+  }
+}
+```
+
+---
+
+## Performance by Regime
+
+### `GET /performance/by-regime`
+
+Get performance metrics broken down by market regime at entry.
+
+**Response:**
+```json
+{
+  "TRENDING": {
+    "regime_id": 0,
+    "total_trades": 20,
+    "winning_trades": 15,
+    "losing_trades": 5,
+    "win_rate": 75.00,
+    "total_pnl": 45.60,
+    "avg_win": 4.20,
+    "avg_loss": 3.50,
+    "profit_factor": 3.90
+  },
+  "MEAN_REVERSION": {
+    "regime_id": 1,
+    "total_trades": 15,
+    "winning_trades": 9,
+    "losing_trades": 6,
+    "win_rate": 60.00,
+    "total_pnl": 22.10,
+    "avg_win": 3.80,
+    "avg_loss": 4.10,
+    "profit_factor": 1.39
+  },
+  "VOLATILITY_SHOCK": {
+    "regime_id": 2,
+    "total_trades": 8,
+    "winning_trades": 5,
+    "losing_trades": 3,
+    "win_rate": 62.50,
+    "total_pnl": 12.80,
+    "avg_win": 5.20,
+    "avg_loss": 4.80,
+    "profit_factor": 1.81
+  },
+  "LIQUIDITY_STRESS": {
+    "regime_id": 3,
+    "total_trades": 4,
+    "winning_trades": 2,
+    "losing_trades": 2,
+    "win_rate": 50.00,
+    "total_pnl": 3.40,
+    "avg_win": 3.20,
+    "avg_loss": 2.50,
+    "profit_factor": 1.28
+  }
+}
+```
+
+---
+
+## Trigger Retrain
+
+### `POST /trigger-retrain`
+
+Force model retraining.
+
+**Response:**
+```json
+{
+  "status": "retrain_triggered",
+  "retrain_count": 5
+}
+```
+
+**Curl Example:**
+```bash
+curl -X POST http://localhost:8000/trigger-retrain
+```
+
+---
+
+## Checkpoint
+
+### `POST /checkpoint`
+
+Force state snapshot save.
+
+**Response:**
+```json
+{
+  "status": "checkpoint_saved",
+  "cycle": 42
+}
+```
+
+**Curl Example:**
+```bash
+curl -X POST http://localhost:8000/checkpoint
+```
+
+---
+
+## WebSocket Live Stream
+
+### `WS /ws/live`
+
+Real-time allocation stream via WebSocket.
+
+**Connection:**
+```javascript
+const ws = new WebSocket('ws://localhost:8000/ws/live');
+```
+
+**Server Message (every 2 seconds):**
+```json
+{
+  "timestamp": "2026-05-11T15:30:00.000000",
+  "allocations": {
+    "BTCUSDT": 0.15,
+    "ETHUSDT": 0.12,
+    "BNBUSDT": 0.08
+  },
+  "regime": 0,
+  "phase": "synthetic",
+  "real_trades": 0
+}
+```
+
+**JavaScript Example:**
+```javascript
+const ws = new WebSocket('ws://localhost:8000/ws/live');
+
+ws.onopen = () => {
+  console.log('Connected to live stream');
+};
+
+ws.onmessage = (event) => {
+  const data = JSON.parse(event.data);
+  console.log('Regime:', data.regime);
+  console.log('Allocations:', data.allocations);
+  console.log('Phase:', data.phase);
+};
+
+ws.onclose = () => {
+  console.log('Disconnected');
+};
+```
+
+**Python Example:**
+```python
+import asyncio
+import websockets
+
+async def main():
+    async for websocket in websockets.connect('ws://localhost:8000/ws/live'):
+        try:
+            data = await websocket.recv()
+            print(data)
+        except websockets.exceptions.ConnectionClosed:
+            break
+
+asyncio.run(main())
+```
+
+---
+
+## Error Responses
+
+All endpoints may return error responses:
+
+**503 Service Unavailable:**
+```json
+{
+  "status": "not_initialized"
+}
+```
+System is starting or not yet ready.
+
+**500 Internal Server Error:**
+```json
+{
+  "error": "performance metrics not available"
+}
+```
+Requested resource not available.
+
+---
+
+## Rate Limits
+
+| Endpoint | Limit |
+|----------|-------|
+| All GET endpoints | 60 requests/minute |
+| All POST endpoints | 10 requests/minute |
+| WebSocket | Unlimited |
+
+---
+
+## Examples
+
+### Health Check Loop
+
+```bash
+while true; do
+  curl -s http://localhost:8000/health
+  echo ""
+  sleep 5
+done
+```
+
+### Monitor Performance
+
+```bash
+watch -n 10 'curl -s http://localhost:8000/performance/summary | python3 -m json.tool'
+```
+
+### Get Current Regime
+
+```bash
+curl -s http://localhost:8000/regime | python3 -m json.tool
+```
+
+### Monitor Allocations in Real-time
+
+```python
+import asyncio
+import websockets
+import json
+
+async def monitor():
+    async for ws in websockets.connect('ws://localhost:8000/ws/live'):
+        async for msg in ws:
+            data = json.loads(msg)
+            print(f"Regime: {data['regime']} | Phase: {data['phase']}")
+            for sym, weight in data['allocations'].items():
+                if weight > 0.1:
+                    print(f"  {sym}: {weight:.2%}")
+
+asyncio.run(monitor())
+```
