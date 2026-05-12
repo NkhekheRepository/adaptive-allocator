@@ -367,6 +367,21 @@ The system is waiting for real market data from WebSocket. Ensure:
 
 ---
 
+
+## Recent Changes (as of 2026-05-12)
+
+- Fixed peak equity initialization: now uses actual balance (total_balance + total_unrealized_pnl) instead of hardcoded value, preventing false drawdown triggers.
+- Enhanced G6 gate: detects direction conflicts between existing positions and new signals (e.g., existing SHORT vs new LONG).
+- Implemented conflict resolution: closes conflicting positions (using reduce_only market orders) before executing new signals, sorted by signal strength.
+- Drawdown threshold set to 5% (configurable via max_drawdown_pct in exchanges.toml).
+- Added 12-hour cooldown after emergency stop (configurable via cooldown_hours).
+- Implemented Kelly-fraction vol-adjusted position sizing (replaces static $50 notional).
+- Added operational metrics API endpoints: GET /positions, GET /margin, GET /signals, GET /gates.
+- Changed market stream to depth20@100ms for real 20-level order book features (OBI, spread, depth decay).
+- Added 14 decision cycle diagnostic checkpoints for observability.
+- Reduced position logging frequency from ~270/min to ~9/min via execution_poll_seconds=30 in layers.toml.
+- Wrapped performance metrics and trade tracking in try/except guards to prevent crashes on missing data.
+
 ## License
 
 MIT

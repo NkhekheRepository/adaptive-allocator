@@ -94,8 +94,9 @@ class FuturesConfig:
     max_positions: int = 2
     liquidation_buffer: float = 0.50
     emergency_stop_pnl: float = -20.0
+    max_drawdown_pct: float = 0.05
     auto_resume: bool = True
-    cooldown_hours: int = 24
+    cooldown_hours: int = 12
     symbol_leverage: dict[str, int] = field(default_factory=dict)
     entry_order_type: str = "MARKET"
     exit_order_type: str = "LIMIT"
@@ -266,8 +267,9 @@ class Config:
                 max_positions=int(risk.get("max_positions", 2)),
                 liquidation_buffer=float(risk.get("liquidation_buffer", 0.50)),
                 emergency_stop_pnl=float(risk.get("emergency_stop_pnl", -20.0)),
+                max_drawdown_pct=float(risk.get("max_drawdown_pct", 0.05)),
                 auto_resume=risk.get("auto_resume", True),
-                cooldown_hours=int(risk.get("cooldown_hours", 24)),
+                cooldown_hours=int(risk.get("cooldown_hours", 12)),
                 symbol_leverage={k: int(v) for k, v in syms.items()},
                 entry_order_type=order_types.get("entry", "MARKET"),
                 exit_order_type=order_types.get("exit", "LIMIT"),

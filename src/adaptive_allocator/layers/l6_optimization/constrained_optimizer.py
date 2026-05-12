@@ -221,54 +221,93 @@ class ConstrainedOptimizer:
         """Returns list of (symbol, qty, side) to execute. Multiple trades = concurrent pairs."""
         results = []
         n_open = len([p for p in current_positions.values() if p.get("positionAmt", 0) != 0])
+        max_positions = getattr(futures_config, 'max_positions', 10)
+        max_portfolio = getattr(futures_config, 'max_portfolio_notional', 500.0)
+        min_notional = getattr(futures_config, 'min_notional', 5.0)
+        emergency_stop_pnl = getattr(futures_config, 'emergency_stop_pnl', -30.0)
 
-        if n_open >= futures_config.max_positions:
+        if n_open >= max_positions:
+            logger.info(f"[G1-CAPACITY] n_open={n_open}>={max_positions} → BLOCKED")
             return results
 
         if margin_state and margin_state.risk_level.value in ("DANGER", "LIQUIDATION"):
-            logger.warning(f"Margin critical ({margin_state.risk_level.value}), skipping entry")
+            logger.info(f"[G2-MARGIN] risk={margin_state.risk_level.value} → BLOCKED")
             return results
 
         total_notional = sum(
             abs(float(p.get("positionAmt", 0))) * prices.get(p.get("symbol", ""), 0)
             for p in current_positions.values()
         )
-        if total_notional >= futures_config.max_portfolio_notional:
+        if total_notional >= max_portfolio:
+            logger.info(f"[G3-NOTIONAL] ${total_notional:.2f}>${max_portfolio:.2f} → BLOCKED")
             return results
 
-        if margin_state and abs(margin_state.total_realized_pnl) >= abs(futures_config.emergency_stop_pnl):
-            logger.warning("Circuit breaker headroom exhausted")
+        if margin_state and abs(margin_state.total_realized_pnl) >= abs(emergency_stop_pnl):
+            logger.info(f"[G4-CIRCUIT] realized=${abs(margin_state.total_realized_pnl):.2f}>=$abs({emergency_stop_pnl:.2f}) → BLOCKED")
             return results
 
-        available_slots = futures_config.max_positions - n_open
+        available_slots = max_positions - n_open
         occupied_symbols = set(current_positions.keys())
 
         for idx in np.argsort(np.abs(expected_returns))[::-1][:available_slots]:
             sym_return = expected_returns[idx]
             if abs(sym_return) < 1e-8:
+                logger.debug(f"[G5-QUALITY] {self.symbols[idx]} return={sym_return:.6f}<1e-8 → SKIP")
                 continue
 
             sym = self.symbols[idx]
             if sym in occupied_symbols:
+                existing_amt = float(current_positions[sym].get("positionAmt", 0))
+                existing_dir = "LONG" if existing_amt > 0 else "SHORT"
+                if existing_dir != direction:
+                    logger.info(f"[G6-CONFLICT] {sym} pos={existing_dir} sig={direction} → will close")
+                    # Track for closing in _conflict_queue
+                    if not hasattr(self, '_conflict_queue'):
+                        self._conflict_queue = []
+                    self._conflict_queue.append((sym, existing_amt, direction, abs(sym_return)))
+                    continue
+                logger.debug(f"[G6-OCCUPIED] {sym} same_dir → SKIP")
                 continue
 
             price = prices.get(sym, 0)
             if price == 0:
+                logger.info(f"[G7-PRICE] {sym} price=0 → SKIP")
                 continue
 
             direction = "LONG" if sym_return > 0 else "SHORT"
-            qty = futures_config.max_position_notional / price
+            qty = self._vol_size(sym, sym_return, price, futures_config, total_notional)
 
             notional = qty * price
-            if notional < futures_config.min_notional:
+            if notional < min_notional:
+                logger.info(f"[G8-MIN_NOTIONAL] {sym} ${notional:.2f}<${min_notional:.2f} → SKIP")
                 continue
 
-            remaining_budget = futures_config.max_portfolio_notional - total_notional
+            remaining_budget = max_portfolio - total_notional
             if notional > remaining_budget:
+                logger.info(f"[G9-BUDGET] {sym} ${notional:.2f}>${remaining_budget:.2f} → SKIP")
                 continue
 
             results.append((sym, qty, direction))
             occupied_symbols.add(sym)
             total_notional += notional
+            logger.info(f"[SIGNAL] >>> {direction} {qty:.6f} {sym} @${price:.4f} notional=${notional:.2f} return={sym_return:.6f}")
+
+        if len(results) == 0:
+            logger.info(f"[NO_SIGNALS] {available_slots} slots — all gates resolved")
 
         return results
+
+    def _vol_size(self, sym: str, sym_return: float, price: float,
+                  fc: any, total_notional: float) -> float:
+        """Kelly-fraction × volatility-scaled position sizing. Conservative: 1/4 Kelly."""
+        if not hasattr(self, '_ret_buf') or self._ret_buf is None:
+            self._ret_buf = []
+        recent = self._ret_buf[-50:] if len(self._ret_buf) >= 2 else []
+        vol = float(np.std(recent)) if len(recent) >= 2 else 0.02
+        vol_scale = np.clip(0.02 / (vol + 1e-8), 0.2, 1.0)
+        edge = abs(sym_return)
+        kelly = max(0.05, min(0.25, (edge * 0.5 - 0.5) / edge if edge > 0.001 else 0.25))
+        base = getattr(fc, 'max_position_notional', 50.0) * vol_scale * kelly / 0.25
+        remaining = getattr(fc, 'max_portfolio_notional', 500.0) - total_notional
+        adj = max(getattr(fc, 'min_notional', 5.0), min(base, remaining))
+        return adj / price if price > 0 else 0.0

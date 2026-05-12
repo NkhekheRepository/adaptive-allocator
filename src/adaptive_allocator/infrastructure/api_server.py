@@ -286,6 +286,139 @@ async def checkpoint():
     return {"status": "checkpoint_saved", "cycle": _system_ref.snapshot_store.cycle_count}
 
 
+@app.get("/positions")
+async def positions():
+    if _system_ref is None:
+        return {"status": "not_initialized"}
+    fp = getattr(_system_ref, 'futures_positions', {})
+    positions_out = {}
+    for sym, pos in fp.items():
+        amt = 0.0
+        if isinstance(pos, dict):
+            amt = float(pos.get('positionAmt', 0))
+            if amt != 0:
+                positions_out[sym] = {
+                    "amt": amt,
+                    "entry": float(pos.get('entryPrice', 0)),
+                    "mark": float(pos.get('markPrice', 0)),
+                    "unrealized_pnl": float(pos.get('unrealizedProfit', 0)),
+                    "side": "LONG" if amt > 0 else "SHORT",
+                }
+        elif hasattr(pos, 'position_amt'):
+            amt = pos.position_amt
+            if amt != 0:
+                positions_out[sym] = {
+                    "amt": amt,
+                    "entry": pos.entry_price,
+                    "mark": pos.mark_price,
+                    "unrealized_pnl": pos.unrealized_pnl,
+                    "side": pos.position_side,
+                }
+    return {"positions": positions_out, "count": len(positions_out), "max": 10}
+
+
+@app.get("/margin")
+async def margin():
+    if _system_ref is None:
+        return {"status": "not_initialized"}
+    ms = getattr(_system_ref, 'margin_state', None)
+    lc = getattr(_system_ref, 'liquidation_circuit', None)
+    peak_equity = getattr(_system_ref, 'peak_equity', 0.0)
+    current_equity = 0.0
+    if ms:
+        current_equity = ms.total_balance + ms.total_unrealized_pnl
+    return {
+        "total_balance": ms.total_balance if ms else 0.0,
+        "available_balance": ms.available_balance if ms else 0.0,
+        "margin_used": ms.margin_used if ms else 0.0,
+        "margin_ratio": ms.margin_ratio if ms else 999.0,
+        "risk_level": ms.risk_level.value if ms else "UNKNOWN",
+        "unrealized_pnl": ms.total_unrealized_pnl if ms else 0.0,
+        "realized_pnl": ms.total_realized_pnl if ms else 0.0,
+        "emergency_stop": lc.emergency_stop if lc else False,
+        "daily_pnl": lc.daily_pnl if lc else 0.0,
+        "daily_limit": lc.daily_loss_limit if lc else -30.0,
+        "peak_equity": peak_equity,
+        "current_equity": current_equity,
+        "api_failures": getattr(_system_ref, 'futures_api_failures', 0),
+    }
+
+
+@app.get("/signals")
+async def signals():
+    if _system_ref is None:
+        return {"status": "not_initialized"}
+    ri = getattr(_system_ref, 'regime_inference', None)
+    feat = None
+    if hasattr(_system_ref, 'shared'):
+        feat = getattr(_system_ref.shared, 'current_features', None)
+    regime_names = ["TRENDING", "MEAN_REVERSION", "VOLATILITY_SHOCK", "LIQUIDITY_STRESS"]
+    if ri:
+        regime_names = getattr(ri, 'regime_names', regime_names)
+    regime_probs = [0.25, 0.25, 0.25, 0.25]
+    regime_idx = 0
+    if hasattr(_system_ref, 'shared'):
+        cs = getattr(_system_ref.shared, 'current_state', None)
+        if cs:
+            rp = getattr(cs, 'regime_probs', None)
+            if rp is not None:
+                regime_probs = [float(p) for p in rp]
+                regime_idx = int(np.argmax(rp)) if len(rp) else 0
+    expected_returns = getattr(_system_ref, '_last_expected_returns', None)
+    stability = 0.0
+    if hasattr(_system_ref, 'shared'):
+        cs = getattr(_system_ref.shared, 'current_state', None)
+        if cs:
+            stability = float(getattr(cs, 'regime_stability', 0.0))
+    return {
+        "regime": regime_idx,
+        "regime_name": regime_names[regime_idx] if regime_idx < len(regime_names) else "UNKNOWN",
+        "regime_probs": regime_probs,
+        "regime_names": regime_names,
+        "expected_returns": [float(e) for e in expected_returns] if expected_returns is not None else [],
+        "symbols": _system_ref.symbols,
+        "obi": [float(f) for f in feat.obi] if feat else [],
+        "pressure": [float(f) for f in feat.pressure] if feat else [],
+        "stability": stability,
+    }
+
+
+@app.get("/gates")
+async def gates():
+    if _system_ref is None:
+        return {"status": "not_initialized"}
+    fc = getattr(_system_ref, 'futures_config', None)
+    lc = getattr(_system_ref, 'liquidation_circuit', None)
+    ms = getattr(_system_ref, 'margin_state', None)
+    fp = getattr(_system_ref, 'futures_positions', {})
+    n_open = 0
+    total_notional = 0.0
+    for pos in fp.values():
+        amt = float(pos.get('positionAmt', 0)) if isinstance(pos, dict) else getattr(pos, 'position_amt', 0)
+        if amt != 0:
+            n_open += 1
+            mark = float(pos.get('markPrice', 0)) if isinstance(pos, dict) else getattr(pos, 'mark_price', 0)
+            total_notional += abs(amt) * mark
+    max_pos = getattr(fc, 'max_positions', 10) if fc else 10
+    max_notional = getattr(fc, 'max_portfolio_notional', 500.0) if fc else 500.0
+    risk_level = ms.risk_level.value if ms else "UNKNOWN"
+    dd_blocked = False
+    peak = getattr(_system_ref, 'peak_equity', 0.0)
+    current = (ms.total_balance + ms.total_unrealized_pnl) if ms else 0.0
+    if peak > 0:
+        dd_pct = (peak - current) / peak
+        max_dd = getattr(fc, 'max_drawdown_pct', 0.05) if fc else 0.05
+        dd_blocked = dd_pct >= max_dd
+    gates_out = {
+        "G1_capacity": {"blocked": n_open >= max_pos, "n_open": n_open, "max": max_pos},
+        "G2_margin": {"blocked": risk_level in ("DANGER", "LIQUIDATION"), "risk": risk_level},
+        "G3_notional": {"blocked": total_notional >= max_notional, "total": total_notional, "cap": max_notional},
+        "G4_circuit": {"blocked": getattr(lc, 'emergency_stop', False), "daily_pnl": getattr(lc, 'daily_pnl', 0.0), "daily_limit": getattr(lc, 'daily_loss_limit', -30.0)},
+        "drawdown": {"blocked": dd_blocked, "peak": peak, "current": current},
+    }
+    return {"gates": gates_out, "all_blocked": all(g.get("blocked", False) for g in gates_out.values())}
+
+
 @app.get("/health")
 async def health():
     return {"status": "healthy", "timestamp": datetime.utcnow().isoformat()}

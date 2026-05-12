@@ -86,7 +86,7 @@ cusum_max_ref = 10.0
 embedding_shift_sigma = 2.0
 
 [ l10_loop ]
-decision_interval_seconds = 60
-execution_poll_seconds = 2
+decision_interval_seconds = 30
+execution_poll_seconds = 30
 snapshot_interval_cycles = 300
 adaptive_interval = true

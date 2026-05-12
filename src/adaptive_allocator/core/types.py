@@ -102,6 +102,9 @@ class FillEvent(BaseModel):
     timestamp: datetime = Field(default_factory=datetime.utcnow)
 
 
+# DEPRECATED — use TradeRecord dataclass at line ~585 which has the full field set.
+# This BaseModel version lacks: entry_price, exit_price, entry_time, exit_time,
+# exit_reason, confidence, regime_at_entry, regime_at_exit, holding_period_seconds.
 class TradeRecord(BaseModel):
     symbol: str
     side: OrderSide

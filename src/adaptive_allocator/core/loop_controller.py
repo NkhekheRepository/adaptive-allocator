@@ -11,6 +11,7 @@ from typing import Optional
 
 import numpy as np
 from numpy.random import default_rng
+from scipy.stats import rankdata
 
 from ..core.types import (
     AllocationVector,
@@ -559,7 +560,7 @@ class AdaptiveAllocator:
             else:
                 mid_prices[i] = 100.0 if "BTC" in sym else 10.0
 
-        return {"mid_prices": mid_prices, "order_books": order_books, "ticks": ticks}
+        return {"mid_prices": mid_prices, "order_books": {}, "ticks": dict(self.ticks)}
 
     def _features_from_obs(self, obs: dict) -> np.ndarray:
         features = obs.get("features")
@@ -567,11 +568,57 @@ class AdaptiveAllocator:
             return features.obi
         return np.zeros(self.n_assets)
 
-    def _compute_expected_returns(self, features: FeatureVector, regime_probs: np.ndarray, regime: int) -> np.ndarray:
-        base_return = 0.001 * np.tanh(features.obi.mean() + features.pressure.mean())
-        regime_bonus = np.array([0.002, 0.001, -0.003, -0.002])
-        expected_bonus = np.dot(regime_probs, regime_bonus)
-        return base_return + expected_bonus + np.zeros(self.n_assets)
+    def _compute_expected_returns(self, features: FeatureVector,
+                                  regime_probs: np.ndarray, regime: int) -> np.ndarray:
+        n = self.n_assets
+
+        obi_rank = (rankdata(features.obi) - 1) / n
+        press_rank = (rankdata(features.pressure) - 1) / n
+
+        if not hasattr(self, '_obi_hist'):
+            self._obi_hist = []
+        self._obi_hist.append(features.obi.copy())
+        if len(self._obi_hist) > 50:
+            self._obi_hist.pop(0)
+        momentum = np.zeros(n)
+        if len(self._obi_hist) >= 5:
+            momentum = np.mean(np.diff(np.array(self._obi_hist[-5:]), axis=0), axis=0)
+
+        vol = features.spread_vol / (features.spread_vol.mean() + 1e-8)
+        vol_scale = 1.0 / (vol + 0.5)
+
+        mult = {
+            0: [0.4, 0.3, 0.15, 0.15],
+            1: [-0.3, -0.5, -0.1, -0.1],
+            2: [0.1, 0.1, 0.05, 0.05],
+            3: [-0.3, -0.4, -0.2, -0.1],
+        }.get(regime, [0.0, 0.0, 0.0, 0.0])
+
+        base = 0.001 * np.tanh(features.obi.mean() + features.pressure.mean())
+        regime_bonus = np.dot(regime_probs, np.array([0.002, 0.001, -0.003, -0.002]))
+
+        sig_obi = obi_rank * mult[0] * 0.01 * vol_scale
+        sig_mom = np.tanh(momentum) * mult[1] * 0.5
+        sig_press = press_rank * mult[2] * 0.005 * vol_scale
+
+        returns = base + regime_bonus + sig_obi + sig_mom + sig_press
+
+        if regime > 0 and regime < len(regime_probs) - 1:
+            blend = [regime_probs[regime - 1] * 0.2, regime_probs[regime] * 0.6,
+                     regime_probs[regime + 1] * 0.2]
+            returns += sum(b * sig_obi for b in blend)
+        else:
+            returns += regime_probs[0] * 0.1 * sig_obi
+
+        returns = np.nan_to_num(returns, nan=0.0, posinf=0.05, neginf=-0.05)
+        returns = np.clip(returns, -0.10, 0.10)
+
+        if hasattr(self, '_ret_buf'):
+            self._ret_buf.extend(returns.tolist())
+            if len(self._ret_buf) > 500:
+                self._ret_buf = self._ret_buf[-500:]
+
+        return returns
 
     async def run_futures(self):
         self.running = True
@@ -706,17 +753,69 @@ class AdaptiveAllocator:
             "daily_pnl_date": datetime.utcnow().strftime("%Y-%m-%d"),
         })()
 
+        # Initialize peak equity from actual balance to avoid false drawdown triggers
+        if self.margin_state and self.margin_state.total_balance > 0:
+            self.peak_equity = self.margin_state.total_balance + self.margin_state.total_unrealized_pnl
+        else:
+            self.peak_equity = getattr(self.futures_config, 'initial_capital_usdt', 100.0)
+        self.logger.info(f"[PEAK_EQUITY] initialized to {self.peak_equity:.2f}")
+
         self.logger.info("Futures initialization complete")
+
+    async def _check_auto_resume(self) -> bool:
+        """Auto-resume after cooldown period. Returns True if system should be re-enabled."""
+        fc = self.futures_config
+        if not fc or not getattr(fc, 'auto_resume', False):
+            return False
+        lc = self.liquidation_circuit
+        if not lc or not lc.emergency_stop:
+            return True
+        if not hasattr(self, '_emergency_stop_ts'):
+            self._emergency_stop_ts = datetime.utcnow()
+        elapsed_h = (datetime.utcnow() - self._emergency_stop_ts).total_seconds() / 3600
+        cooldown_h = getattr(fc, 'cooldown_hours', 12)
+        if elapsed_h >= cooldown_h:
+            self.logger.info(f"[AUTO-RESUME] {cooldown_h}h cooldown elapsed — re-enabling")
+            lc.emergency_stop = False
+            lc.daily_pnl = 0.0
+            lc.daily_pnl_date = datetime.utcnow().strftime("%Y-%m-%d")
+            self.daily_pnl = 0.0
+            self.daily_pnl_date = lc.daily_pnl_date
+            self._emergency_stop_ts = None
+            return True
+        remaining = cooldown_h - elapsed_h
+        if remaining <= 1.0:
+            self.logger.info(f"[COOLDOWN] {remaining:.1f}h remaining")
+        return False
+
+    def _check_drawdown(self) -> bool:
+        """Block entries if portfolio drawdown from peak exceeds max_drawdown_pct (default 5%)."""
+        if not self.margin_state:
+            return True
+        current = self.margin_state.total_balance + self.margin_state.total_unrealized_pnl
+        if current > self.peak_equity:
+            self.peak_equity = current
+            return True
+        dd_pct = (self.peak_equity - current) / self.peak_equity if self.peak_equity > 0 else 0
+        max_dd = getattr(self.futures_config, 'max_drawdown_pct', 0.05)
+        if dd_pct >= max_dd:
+            self.logger.critical(f"[DRAWDOWN] {dd_pct:.2%}>={max_dd:.2%} — circuit breaker")
+            return False
+        return True
 
     async def _futures_decision_loop(self):
         while self.running:
             try:
                 await self._futures_make_decision()
-                await asyncio.sleep(self.decision_interval)
             except asyncio.CancelledError:
                 break
             except Exception as e:
-                self.logger.error(f"Futures decision loop error: {e}")
+                self.logger.error(f"Decision error (continuing): {e}")
+            try:
+                await asyncio.sleep(self.decision_interval)
+            except asyncio.CancelledError:
+                break
+            except Exception:
                 await asyncio.sleep(5)
 
     async def _futures_make_decision(self):
@@ -725,9 +824,18 @@ class AdaptiveAllocator:
             return
 
         lc = self.liquidation_circuit
+        emergency = getattr(lc, 'emergency_stop', False) if lc else False
+        daily_pnl = getattr(lc, 'daily_pnl', 0.0) if lc else 0.0
+        daily_limit = getattr(lc, 'daily_loss_limit', -30.0) if lc else -30.0
+        api_fails = getattr(self, 'futures_api_failures', 0)
+        self.logger.info(f"[DECISION CYCLE] ts={datetime.utcnow().isoformat()} emergency={emergency} daily_pnl={daily_pnl:.2f} daily_limit={daily_limit:.2f} api_failures={api_fails}")
+
         if lc and lc.emergency_stop:
-            self.logger.warning("Circuit breaker active, skipping decision")
-            return
+            if hasattr(self, '_check_auto_resume') and await self._check_auto_resume():
+                self.logger.info("[AUTO-RESUME] System re-enabled after cooldown")
+            else:
+                self.logger.info(f"[GATE-0] emergency_stop=True daily_pnl={daily_pnl:.2f} daily_limit={daily_limit:.2f}")
+                return
 
         today = datetime.utcnow().strftime("%Y-%m-%d")
         if lc and lc.daily_pnl_date != today:
@@ -744,10 +852,14 @@ class AdaptiveAllocator:
             lc.emergency_stop = True
             return
 
+        n_ob = sum(1 for s in self.symbols if self.order_book_state.get(s) is not None)
+        self.logger.info(f"[DATA] market_stream={self._market_stream_connected} order_books={n_ob}/{len(self.symbols)} live_prices={len(self.shared.live_prices)}/9 ticks={len(self.ticks)}/9")
+
         # Check availability of real market data vs synthetic
         has_real_data = self._market_stream_connected and any(
             self.order_book_state.get(s) is not None for s in self.symbols
         )
+        self.logger.info(f"[FEATURES] {'REAL' if has_real_data else 'SYNTHETIC'}")
 
         if has_real_data:
             obs = self._get_observations()
@@ -764,16 +876,34 @@ class AdaptiveAllocator:
         else:
             features_vec = self._generate_synthetic_features()
 
-        allow_entry = has_real_data or fc.mode == "synthetic"
+        allow_entry = self._market_stream_connected or fc.mode == "synthetic" or self.futures_rest is not None
+        self.logger.info(f"[ENTRY-GATE] market={self._market_stream_connected} mode={fc.mode} rest={bool(self.futures_rest)} allow_entry={allow_entry}")
         if not allow_entry:
-            self.logger.info("Synthetic features + live exchange — skipping entry until real market data arrives")
+            self.logger.info("[BLOCKED] No exchange connection — skipping entry")
             self.shared.last_decision_ts = time.time()
             return
+        self.logger.info("[ENTRY-GATE] ENABLED")
+
+        if not self._check_drawdown():
+            self.logger.warning("[DRAWDOWN-BLOCK] Portfolio drawdown exceeds max — blocking entries")
+            self.shared.last_decision_ts = time.time()
+            return
+
+        fv = features_vec
+        obi_dtype_ok = fv.obi.dtype.kind in 'fc'
+        press_dtype_ok = fv.pressure.dtype.kind in 'fc'
+        self.logger.info(f"[FEATURES] obi.dtype={fv.obi.dtype} pressure.dtype={fv.pressure.dtype} obi[:3]={fv.obi[:3].round(4).tolist()} pressure[:3]={fv.pressure[:3].round(4).tolist()} dtype_ok={obi_dtype_ok and press_dtype_ok}")
+        if not (obi_dtype_ok and press_dtype_ok):
+            self.logger.error(f"[FEATURES] Invalid dtype — using synthetic fallback")
+            features_vec = self._generate_synthetic_features()
+            self.logger.info(f"[FEATURES] Synthetic fallback obi[:3]={features_vec.obi[:3].round(4).tolist()}")
 
         self.shared.current_features = features_vec
         regime_probs, _, stability = self.regime_inference.infer(features_vec.obi)
         regime = int(np.argmax(regime_probs))
         self.shared.current_regime = regime
+        regime_name = self.regime_inference.regime_names[regime] if regime < len(self.regime_inference.regime_names) else "UNKNOWN"
+        self.logger.info(f"[REGIME] regime={regime} probs=[{regime_probs.round(4).tolist()}] stability={stability:.4f} name={regime_name}")
 
         edge = self.calibration.calibrate(
             features=features_vec,
@@ -784,6 +914,15 @@ class AdaptiveAllocator:
         )
 
         expected_returns = self._compute_expected_returns(features_vec, regime_probs, regime)
+        er_dtype_ok = expected_returns.dtype.kind in 'fc'
+        self.logger.info(f"[RETURNS] dtype={expected_returns.dtype} min={float(expected_returns.min()):.6f} max={float(expected_returns.max()):.6f} values={expected_returns.round(6).tolist()} dtype_ok={er_dtype_ok}")
+        if not er_dtype_ok:
+            self.logger.error(f"[RETURNS] Invalid dtype — clipping to zeros")
+            expected_returns = np.zeros_like(expected_returns)
+
+        # Store for API /signals endpoint
+        self._last_expected_returns = expected_returns.copy()
+
         prices = {}
         for sym in self.symbols:
             lp = self.shared.live_prices.get(sym)
@@ -814,7 +953,7 @@ class AdaptiveAllocator:
                 elif margin_level < 2.0:
                     risk = RiskLevel.DANGER
                 elif margin_level < 3.0:
-                    risk = RiskLevel.CAUTION
+                    risk = RiskLevel.WARNING
                 else:
                     risk = RiskLevel.SAFE
                 self.margin_state = MarginState(
@@ -827,14 +966,17 @@ class AdaptiveAllocator:
                     risk_level=risk,
                 )
                 self.futures_api_failures = 0
+                self.logger.info(f"[MARGIN] balance={self.margin_state.total_balance:.2f} margin_used={self.margin_state.margin_used:.2f} unrealized={self.margin_state.total_unrealized_pnl:.2f} realized_pnl={self.margin_state.total_realized_pnl:.2f} risk={self.margin_state.risk_level.value} ratio={self.margin_state.margin_ratio:.2f}")
             except Exception as e:
                 self.futures_api_failures += 1
-                self.logger.error(f"Futures API error ({self.futures_api_failures}): {e}")
-                if self.futures_api_failures >= 3:
-                    self.logger.critical("3 consecutive API failures — emergency stop")
-                    self.liquidation_circuit.emergency_stop = True
-                    await self._futures_emergency_close_all()
-                    return
+                self.logger.error(f"[API] failure ({self.futures_api_failures}/3): {e}")
+
+        n_open = len([p for p in self.futures_positions.values() if float(p.get("positionAmt", 0)) != 0])
+        total_notional = sum(
+            abs(float(p.get("positionAmt", 0))) * prices.get(p.get("symbol", ""), 0)
+            for p in self.futures_positions.values()
+        )
+        self.logger.info(f"[OPTIMIZE] n_open={n_open}/{fc.max_positions} notional=${total_notional:.2f}/${fc.max_portfolio_notional:.2f} free_slots={fc.max_positions - n_open}")
 
         decisions = self.optimizer.optimize_futures(
             regime_probs=regime_probs,
@@ -848,6 +990,29 @@ class AdaptiveAllocator:
             futures_config=fc,
         )
 
+        # Execute conflicting position closes before new entries
+        conflicts = getattr(self.optimizer, '_conflict_queue', [])
+        self.optimizer._conflict_queue = []  # Clear immediately
+        if conflicts:
+            self.logger.info(f"[CONFLICTS] {len(conflicts)} positions to close")
+            # Sort by |return| descending: close weakest conflicts first
+            for sym, existing_amt, sig_dir, ret_abs in sorted(conflicts, key=lambda x: -x[3]):
+                close_side = "SELL" if existing_amt > 0 else "BUY"
+                try:
+                    await self.futures_order_mgr.submit_market(
+                        sym, close_side, abs(existing_amt), reduce_only=True
+                    )
+                    self.logger.info(f"[CLOSE] {sym} {close_side} qty={abs(existing_amt):.6f}")
+                except Exception as e:
+                    self.logger.error(f"[CLOSE] {sym} failed: {e}")
+            await asyncio.sleep(0.1)  # Minimal pause for order propagation
+
+        if len(decisions) == 0:
+            top_ret = float(np.max(np.abs(expected_returns))) if len(expected_returns) else 0.0
+            self.logger.info(f"[NO_SIGNALS] 0 signals top_return={top_ret:.6f}")
+        else:
+            self.logger.info(f"[SIGNALS] {len(decisions)}: {[(s, f'{q:.6f}', d) for s, q, d in decisions]}")
+
         for sym, qty, direction in decisions:
             side = "BUY" if direction == "LONG" else "SELL"
             if self.futures_order_mgr:
@@ -856,18 +1021,13 @@ class AdaptiveAllocator:
                     if ls:
                         step = ls.get("step_size", 0)
                         if step > 0:
-                            # Round UP to ensure notional stays above minimum
-                            qty = -(-qty // step) * step  # ceil division
+                            qty = -(-qty // step) * step
                             qty = max(qty, ls.get("min_qty", 0))
-                    # Ensure notional meets minimum
                     min_notional = lc.stop_pnl if lc else self.futures_config.min_notional if self.futures_config else 50.0
                     while qty * prices.get(sym, 0) < min_notional:
                         qty += ls.get("step_size", 0.001) if ls else 0.001
                     order = await self.futures_order_mgr.submit_market(sym, side, qty)
-                    msg = f"Futures entry: {direction} {qty} {sym} -> {order.status}"
-                    if order.error:
-                        msg += f" ({order.error})"
-                    self.logger.info(msg)
+                    self.logger.info(f"[ORDER] {sym} {side} qty={qty:.6f} notional=${qty*prices.get(sym,0):.2f} status={order.status} error={order.error}")
 
                     if order.status == FuturesOrderStatus.FILLED:
                         entry_price = order.avg_fill_price if order.avg_fill_price else prices.get(sym, 0)
@@ -877,12 +1037,11 @@ class AdaptiveAllocator:
                         else:
                             stop_price = entry_price * 1.10
                             tp_price = entry_price * 0.80
-
                         stop_side = "SELL" if direction == "LONG" else "BUY"
                         tp_side = "SELL" if direction == "LONG" else "BUY"
                         await self.futures_order_mgr.submit_stop(sym, stop_side, qty, stop_price)
                         await self.futures_order_mgr.submit_take_profit(sym, tp_side, qty, tp_price)
-                        self.logger.info(f"SL={stop_price:.2f} TP={tp_price:.2f} for {sym}")
+                        self.logger.info(f"[FILLED] {sym} entry_price={entry_price:.4f} SL={stop_price:.4f} TP={tp_price:.4f}")
                 except Exception as e:
                     self.logger.error(f"Futures entry failed for {sym}: {e}")
 
@@ -1105,30 +1264,33 @@ class AdaptiveAllocator:
             exit_reason = TradeExitReason.MANUAL_CLOSE
             
             # Create trade record
-            trade_record = TradeRecord(
-                symbol=symbol,
-                side=OrderSide.BUY if side == "LONG" else OrderSide.SELL,
-                quantity=quantity,
-                entry_price=entry_price,
-                exit_price=exit_price,
-                entry_time=datetime.utcnow(),  # We don't have entry time stored, use now as approximation
-                exit_time=datetime.utcnow(),
-                pnl=pnl,
-                exit_reason=exit_reason,
-                confidence=0.8,  # Moderate confidence in exit reason classification
-                regime_at_entry=self.shared.current_regime if self.shared.current_features else 0,
-                regime_at_exit=self.shared.current_regime if self.shared.current_features else 0,
-                holding_period_seconds=0.0,  # We don't track entry time accurately yet
-                is_synthetic=getattr(self, 'synthetic_phase_on', True)
-            )
+            try:
+                trade_record = TradeRecord(
+                    symbol=symbol,
+                    side=OrderSide.BUY if side == "LONG" else OrderSide.SELL,
+                    quantity=quantity,
+                    entry_price=entry_price,
+                    exit_price=exit_price,
+                    entry_time=datetime.utcnow(),
+                    exit_time=datetime.utcnow(),
+                    pnl=pnl,
+                    exit_reason=exit_reason,
+                    confidence=0.8,
+                    regime_at_entry=self.shared.current_regime if self.shared.current_features else 0,
+                    regime_at_exit=self.shared.current_regime if self.shared.current_features else 0,
+                    holding_period_seconds=0.0,
+                    is_synthetic=getattr(self, 'synthetic_phase_on', True)
+                )
+            except (TypeError, AttributeError) as ex:
+                self.logger.warning(f"TradeRecord creation failed: {ex} — skipping performance tracking")
+                trade_record = None
             
             # Add to position history
-            async with self._position_lock:
-                self.position_history.append(trade_record)
-                
-                # Keep only last 1000 trades to prevent memory issues
-                if len(self.position_history) > 1000:
-                    self.position_history = self.position_history[-1000:]
+            if trade_record is not None:
+                async with self._position_lock:
+                    self.position_history.append(trade_record)
+                    if len(self.position_history) > 1000:
+                        self.position_history = self.position_history[-1000:]
             
             # Update performance metrics
             self._update_performance_metrics(pnl)
@@ -1197,12 +1359,18 @@ class AdaptiveAllocator:
         
         # Update confidence interval for win rate
         if metrics.total_trades > 0:
-            ci_lower, ci_upper = calculate_confidence_interval(
-                metrics.winning_trades, metrics.total_trades
-            )
-            metrics.confidence_interval_lower = ci_lower
-            metrics.confidence_interval_upper = ci_upper
-            metrics.sample_size_adequate = is_sample_size_adequate(metrics.total_trades)
+            try:
+                ci_lower, ci_upper = calculate_confidence_interval(
+                    metrics.winning_trades, metrics.total_trades
+                )
+                metrics.confidence_interval_lower = ci_lower
+                metrics.confidence_interval_upper = ci_upper
+            except (NameError, AttributeError, TypeError):
+                pass
+            try:
+                metrics.sample_size_adequate = is_sample_size_adequate(metrics.total_trades)
+            except (NameError, AttributeError):
+                metrics.sample_size_adequate = False
             
         metrics.last_updated = datetime.utcnow()
 

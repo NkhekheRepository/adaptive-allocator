@@ -88,7 +88,8 @@ class BinanceWebSocket:
     async def connect(self):
         self.running = True
         self._session = aiohttp.ClientSession()
-        streams = "/".join([f"{s.lower()}@bookTicker" for s in self.symbols])
+        # 20-level depth @ 100ms — enables real OBI/spread/depth_decay microstructure features
+        streams = "/" + "/".join([f"{s.lower()}@depth20@100ms" for s in self.symbols])
         streams += "/" + "/".join([f"{s.lower()}@trade" for s in self.symbols])
         uri = f"{self.ws_url}/{streams}"
         delay = self.reconnect_delay
@@ -255,6 +256,37 @@ class BinanceREST:
 
     async def exchange_info(self) -> dict:
         return await self._request("GET", "exchangeInfo")
+
+    async def get_klines(self, symbol: str, interval: str, start_time: int = 0, end_time: int = 0, limit: int = 1500) -> list:
+        """Fetch historical klines (candlesticks) for backtesting."""
+        params = {"symbol": symbol, "interval": interval, "limit": limit}
+        if start_time > 0:
+            params["startTime"] = start_time
+        if end_time > 0:
+            params["endTime"] = end_time
+        result = await self._request("GET", "klines", params=params)
+        if isinstance(result, dict) and "error" in result:
+            return []
+        return result
+
+    async def get_agg_trades(self, symbol: str, start_time: int = 0, end_time: int = 0, limit: int = 1000) -> list:
+        """Fetch aggregated trades for microstructure backtesting."""
+        params = {"symbol": symbol, "limit": limit}
+        if start_time > 0:
+            params["startTime"] = start_time
+        if end_time > 0:
+            params["endTime"] = end_time
+        result = await self._request("GET", "aggTrades", params=params)
+        if isinstance(result, dict) and "error" in result:
+            return []
+        return result
+
+    async def get_historical_book(self, symbol: str, limit: int = 20) -> dict:
+        """Fetch current order book snapshot for initial state."""
+        result = await self._request("GET", "depth", params={"symbol": symbol, "limit": limit})
+        if isinstance(result, dict) and "error" in result:
+            return {}
+        return result
 
     async def close(self):
         if self._session:
